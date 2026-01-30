@@ -1,10 +1,12 @@
 # stream_analyzer.py
+# Using legacy FlinkKafkaConsumer (no extra JAR required in PyFlink 1.19 local run)
+
 import json
 from datetime import datetime
-from pyflink.common import Types, WatermarkStrategy, Configuration
-from pyflink.common.serialization import SimpleStringSchema, JsonRowDeserializationSchema
+from pyflink.common import Types, WatermarkStrategy
+from pyflink.common.serialization import SimpleStringSchema
 from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.datastream.connectors.kafka import KafkaSource, KafkaOffsetsInitializer
+from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer  # ← legacy consumer
 from pyflink.datastream.window import TumblingEventTimeWindows, TimeWindow
 from pyflink.datastream.functions import ProcessWindowFunction, RuntimeContext
 from pyflink.datastream.state import ValueStateDescriptor
@@ -15,8 +17,8 @@ from pyflink.common import Encoder
 class CryptoRecord:
     def __init__(self, symbol: str, price: float, timestamp_ms: int):
         self.symbol = symbol
-        self.price = price  # we'll use price as proxy for both "price" and "volume" here
-        self.timestamp_ms = timestamp_ms  # for event time
+        self.price = price
+        self.timestamp_ms = timestamp_ms
 
     @staticmethod
     def from_dict(d: dict) -> 'CryptoRecord':
@@ -30,15 +32,11 @@ class CryptoRecord:
 class TrackChange(ProcessWindowFunction):
     def __init__(self):
         self.prev_max_price_state = None
-        # self.prev_max_vol_state = None   # uncomment + implement when you have real volume
 
     def open(self, runtime_context: RuntimeContext):
         self.prev_max_price_state = runtime_context.get_state(
             ValueStateDescriptor("prev_max_price", Types.FLOAT(), 0.0)
         )
-        # self.prev_max_vol_state = runtime_context.get_state(
-        #     ValueStateDescriptor("prev_max_vol", Types.FLOAT(), 0.0)
-        # )
 
     def process(self, key: str, context: ProcessWindowFunction.Context,
                 elements: list, collector) -> None:
@@ -55,20 +53,14 @@ class TrackChange(ProcessWindowFunction):
         max_price = max(el.price for el in elements)
         min_price = min(el.price for el in elements)
 
-        # Placeholder: using price range as proxy — replace with real volume when available
         max_vol_proxy = max_price
         min_vol_proxy = min_price
 
         prev_max_price = self.prev_max_price_state.value() or 0.0
-        # prev_max_vol   = self.prev_max_vol_state.value() or 0
 
         price_change_pct = 0.0
         if prev_max_price > 0:
             price_change_pct = ((max_price - prev_max_price) / prev_max_price) * 100
-
-        # vol_change_pct = 0.0
-        # if prev_max_vol > 0:
-        #     vol_change_pct = ((max_vol_proxy - prev_max_vol) / prev_max_vol) * 100
 
         line = (
             f"{window_start} - {window_end}, "
@@ -76,47 +68,44 @@ class TrackChange(ProcessWindowFunction):
             f"min_price={min_price:.8f}, max_price={max_price:.8f}, "
             f"price_change_pct={price_change_pct:.2f}, "
             f"min_vol_proxy={min_vol_proxy:.8f}, max_vol_proxy={max_vol_proxy:.8f}"
-            # f", vol_change_pct={vol_change_pct:.2f}"
         )
 
         collector.collect(line + "\n")
 
-        # Update state for next window
         self.prev_max_price_state.update(max_price)
-        # self.prev_max_vol_state.update(max_vol_proxy)
 
 
 def main():
     env = StreamExecutionEnvironment.get_execution_environment()
-    env.set_parallelism(2)  # adjust as needed
+    env.set_parallelism(2)
 
-    # ── Kafka Source (Redpanda) ───────────────────────────────────────
-    brokers = "redpanda-1:29092,redpanda-2:29093"  # internal docker network
+    # ── Legacy Kafka Consumer (no extra JAR needed) ───────────────────────
+    properties = {
+        "bootstrap.servers": "localhost:9092,localhost:9093",  # ← use localhost for local run
+        "group.id": "flink-crypto-analyzer-local",
+        "auto.offset.reset": "earliest"
+    }
 
-    source = KafkaSource.builder() \
-        .set_bootstrap_servers(brokers) \
-        .set_topics("crypto-prices") \
-        .set_group_id("flink-crypto-analyzer") \
-        .set_starting_offsets(KafkaOffsetsInitializer.earliest()) \
-        .set_value_only_deserializer(SimpleStringSchema()) \
-        .build()
-
-    # Or use JsonRowDeserializationSchema if you prefer Table-like rows (more complex)
-    # But here we deserialize manually for simplicity
-
-    stream = env.from_source(
-        source,
-        WatermarkStrategy.for_monotonous_timestamps()
-            .with_timestamp_assigner(
-                lambda event_str, _ts: json.loads(event_str)['provider_timestamp']
-            ),
-        "Kafka Crypto Prices"
+    kafka_consumer = FlinkKafkaConsumer(
+        topics="crypto-prices",
+        deserializer_schema=SimpleStringSchema(),
+        properties=properties
     )
+
+    # Enable event-time processing
+    stream = env.add_source(kafka_consumer) \
+        .assign_timestamps_and_watermarks(
+            WatermarkStrategy
+                .for_monotonous_timestamps()
+                .with_timestamp_assigner(
+                    lambda value, timestamp: json.loads(value)['provider_timestamp']
+                )
+        )
 
     # Parse JSON → custom object
     parsed = stream.map(
         lambda json_str: CryptoRecord.from_dict(json.loads(json_str)),
-        output_type=Types.PICKLED_OBJECT()  # or create custom TypeInformation
+        output_type=Types.PICKLED_OBJECT()
     )
 
     # Key by symbol + 1-minute tumbling event-time windows
@@ -125,9 +114,8 @@ def main():
         .window(TumblingEventTimeWindows.of(Time.minutes(1))) \
         .process(TrackChange(), output_type=Types.STRING())
 
-    # Write to local text file (in container → mount volume if needed)
-    # For production consider better sink (Kafka, S3, etc.)
-    output_path = "file:///Ist_report.txt"  # local in container
+    # Output to file (use absolute path for local dev)
+    output_path = "file:///home/m/prj/kf1/Ist_report.txt"  # ← change to your real path
 
     windowed.sink_to(
         FileSink.for_row_format(
@@ -143,7 +131,7 @@ def main():
         .build()
     )
 
-    env.execute("Crypto 1-min Window Statistics with Change %")
+    env.execute("Crypto 1-min Window Statistics with Change % (no JARs)")
 
 
 if __name__ == "__main__":
