@@ -77,13 +77,12 @@ def main():
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_parallelism(2)
 
-    # Add required JARs (connector + unshaded kafka-clients for OffsetResetStrategy)
+    # Add JARs (must match your downloaded files)
     env.add_jars(
         "file:///home/m/prj/kf1/jars/flink-connector-kafka-4.0.1-2.0.jar",
         "file:///home/m/prj/kf1/jars/kafka-clients-3.7.0.jar"
     )
 
-    # Kafka Source - local brokers
     brokers = "localhost:9092,localhost:9093"
 
     source = KafkaSource.builder() \
@@ -97,8 +96,7 @@ def main():
     def extract_ts(json_str):
         try:
             return json.loads(json_str)['provider_timestamp']
-        except Exception as e:
-            print(f"Timestamp parse error: {e} - using 0")
+        except Exception:
             return 0
 
     stream = env.from_source(
@@ -108,9 +106,10 @@ def main():
         "Kafka Crypto Prices"
     )
 
+    # Use correct pickled type for custom objects
     parsed = stream.map(
         lambda json_str: CryptoRecord.from_dict(json.loads(json_str)),
-        output_type=Types.PICKLED_OBJECT()
+        output_type=Types.PICKLED_BYTE_ARRAY()
     )
 
     windowed = parsed \
@@ -118,7 +117,7 @@ def main():
         .window(TumblingEventTimeWindows.of(Time.minutes(1))) \
         .process(TrackChange(), output_type=Types.STRING())
 
-    output_path = "file:///home/m/prj/kf1/Ist_report.txt"  # writable path
+    output_path = "file:///home/m/prj/kf1/Ist_report.txt"
 
     windowed.sink_to(
         FileSink.for_row_format(
