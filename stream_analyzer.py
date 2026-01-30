@@ -1,6 +1,7 @@
 # stream_analyzer.py
 import json
 from datetime import datetime
+import time  # for fallback timestamp
 from pyflink.common import Types, WatermarkStrategy
 from pyflink.common.serialization import SimpleStringSchema
 from pyflink.datastream import StreamExecutionEnvironment
@@ -20,10 +21,15 @@ class CryptoRecord:
 
     @staticmethod
     def from_dict(d: dict) -> 'CryptoRecord':
+        # Robust: fallback for missing timestamp
+        ts = d.get('provider_timestamp')
+        if ts is None:
+            ts = int(time.time() * 1000)
+            print(f"Warning: 'provider_timestamp' missing → using current time: {ts}")
         return CryptoRecord(
-            symbol=d['symbol'],
-            price=float(d['price_usd']),
-            timestamp_ms=int(d['provider_timestamp'])
+            symbol=d.get('symbol', 'UNKNOWN'),
+            price=float(d.get('price_usd', 0.0)),
+            timestamp_ms=ts
         )
 
 
@@ -77,7 +83,7 @@ def main():
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_parallelism(2)
 
-    # Add JARs (must match your downloaded files)
+    # Add required JARs (adjust paths/filenames as needed)
     env.add_jars(
         "file:///home/m/prj/kf1/jars/flink-connector-kafka-4.0.1-2.0.jar",
         "file:///home/m/prj/kf1/jars/kafka-clients-3.7.0.jar"
@@ -95,9 +101,15 @@ def main():
 
     def extract_ts(json_str):
         try:
-            return json.loads(json_str)['provider_timestamp']
-        except Exception:
-            return 0
+            d = json.loads(json_str)
+            ts = d.get('provider_timestamp')
+            if ts is None:
+                ts = int(time.time() * 1000)
+                print(f"TS missing → fallback to now: {ts} | raw: {json_str[:150]}")
+            return ts
+        except Exception as e:
+            print(f"JSON parse failed: {e} | raw: {json_str[:150]}")
+            return int(time.time() * 1000)
 
     stream = env.from_source(
         source,
@@ -106,7 +118,6 @@ def main():
         "Kafka Crypto Prices"
     )
 
-    # Use correct pickled type for custom objects
     parsed = stream.map(
         lambda json_str: CryptoRecord.from_dict(json.loads(json_str)),
         output_type=Types.PICKLED_BYTE_ARRAY()
