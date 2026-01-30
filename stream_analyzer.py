@@ -1,12 +1,12 @@
 # stream_analyzer.py
-# Using legacy FlinkKafkaConsumer (no extra JAR required in PyFlink 1.19 local run)
+# Legacy FlinkKafkaConsumer (no extra JARs, compatible with recent PyFlink)
 
 import json
 from datetime import datetime
 from pyflink.common import Types, WatermarkStrategy
 from pyflink.common.serialization import SimpleStringSchema
 from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer  # ← legacy consumer
+from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer
 from pyflink.datastream.window import TumblingEventTimeWindows, TimeWindow
 from pyflink.datastream.functions import ProcessWindowFunction, RuntimeContext
 from pyflink.datastream.state import ValueStateDescriptor
@@ -79,20 +79,20 @@ def main():
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_parallelism(2)
 
-    # ── Legacy Kafka Consumer (no extra JAR needed) ───────────────────────
+    # Legacy Kafka Consumer (no JAR needed)
     properties = {
-        "bootstrap.servers": "localhost:9092,localhost:9093",  # ← use localhost for local run
+        "bootstrap.servers": "localhost:9092,localhost:9093",  # local testing ports
         "group.id": "flink-crypto-analyzer-local",
         "auto.offset.reset": "earliest"
     }
 
     kafka_consumer = FlinkKafkaConsumer(
         topics="crypto-prices",
-        deserializer_schema=SimpleStringSchema(),
+        deserialization_schema=SimpleStringSchema(),  # correct param name in recent PyFlink
         properties=properties
     )
 
-    # Enable event-time processing
+    # Add source + assign event time (monotonous = increasing timestamps)
     stream = env.add_source(kafka_consumer) \
         .assign_timestamps_and_watermarks(
             WatermarkStrategy
@@ -102,20 +102,20 @@ def main():
                 )
         )
 
-    # Parse JSON → custom object
+    # Parse JSON string to custom object
     parsed = stream.map(
         lambda json_str: CryptoRecord.from_dict(json.loads(json_str)),
         output_type=Types.PICKLED_OBJECT()
     )
 
-    # Key by symbol + 1-minute tumbling event-time windows
+    # Windowing + processing
     windowed = parsed \
         .key_by(lambda rec: rec.symbol, key_type=Types.STRING()) \
         .window(TumblingEventTimeWindows.of(Time.minutes(1))) \
         .process(TrackChange(), output_type=Types.STRING())
 
-    # Output to file (use absolute path for local dev)
-    output_path = "file:///home/m/prj/kf1/Ist_report.txt"  # ← change to your real path
+    # Sink to local file (use absolute path!)
+    output_path = "file:///home/m/prj/kf1/Ist_report.txt"  # adjust if needed
 
     windowed.sink_to(
         FileSink.for_row_format(
@@ -131,7 +131,7 @@ def main():
         .build()
     )
 
-    env.execute("Crypto 1-min Window Statistics with Change % (no JARs)")
+    env.execute("Crypto 1-min Window Stats with Change % (legacy consumer)")
 
 
 if __name__ == "__main__":
