@@ -1,12 +1,10 @@
 # stream_analyzer.py
-# Legacy FlinkKafkaConsumer (no extra JARs, compatible with recent PyFlink)
-
 import json
 from datetime import datetime
 from pyflink.common import Types, WatermarkStrategy
 from pyflink.common.serialization import SimpleStringSchema
 from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer
+from pyflink.datastream.connectors.kafka import KafkaSource, KafkaOffsetsInitializer
 from pyflink.datastream.window import TumblingEventTimeWindows, TimeWindow
 from pyflink.datastream.functions import ProcessWindowFunction, RuntimeContext
 from pyflink.datastream.state import ValueStateDescriptor
@@ -79,43 +77,48 @@ def main():
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_parallelism(2)
 
-    # Legacy Kafka Consumer (no JAR needed)
-    properties = {
-        "bootstrap.servers": "localhost:9092,localhost:9093",  # local testing ports
-        "group.id": "flink-crypto-analyzer-local",
-        "auto.offset.reset": "earliest"
-    }
-
-    kafka_consumer = FlinkKafkaConsumer(
-        topics="crypto-prices",
-        deserialization_schema=SimpleStringSchema(),  # correct param name in recent PyFlink
-        properties=properties
+    # Add required JARs (connector + unshaded kafka-clients for OffsetResetStrategy)
+    env.add_jars(
+        "file:///home/m/prj/kf1/jars/flink-connector-kafka-4.0.1-2.0.jar",
+        "file:///home/m/prj/kf1/jars/kafka-clients-3.7.0.jar"
     )
 
-    # Add source + assign event time (monotonous = increasing timestamps)
-    stream = env.add_source(kafka_consumer) \
-        .assign_timestamps_and_watermarks(
-            WatermarkStrategy
-                .for_monotonous_timestamps()
-                .with_timestamp_assigner(
-                    lambda value, timestamp: json.loads(value)['provider_timestamp']
-                )
-        )
+    # Kafka Source - local brokers
+    brokers = "localhost:9092,localhost:9093"
 
-    # Parse JSON string to custom object
+    source = KafkaSource.builder() \
+        .set_bootstrap_servers(brokers) \
+        .set_topics("crypto-prices") \
+        .set_group_id("flink-crypto-analyzer") \
+        .set_starting_offsets(KafkaOffsetsInitializer.earliest()) \
+        .set_value_only_deserializer(SimpleStringSchema()) \
+        .build()
+
+    def extract_ts(json_str):
+        try:
+            return json.loads(json_str)['provider_timestamp']
+        except Exception as e:
+            print(f"Timestamp parse error: {e} - using 0")
+            return 0
+
+    stream = env.from_source(
+        source,
+        WatermarkStrategy.for_monotonous_timestamps()
+            .with_timestamp_assigner(extract_ts),
+        "Kafka Crypto Prices"
+    )
+
     parsed = stream.map(
         lambda json_str: CryptoRecord.from_dict(json.loads(json_str)),
         output_type=Types.PICKLED_OBJECT()
     )
 
-    # Windowing + processing
     windowed = parsed \
         .key_by(lambda rec: rec.symbol, key_type=Types.STRING()) \
         .window(TumblingEventTimeWindows.of(Time.minutes(1))) \
         .process(TrackChange(), output_type=Types.STRING())
 
-    # Sink to local file (use absolute path!)
-    output_path = "file:///home/m/prj/kf1/Ist_report.txt"  # adjust if needed
+    output_path = "file:///home/m/prj/kf1/Ist_report.txt"  # writable path
 
     windowed.sink_to(
         FileSink.for_row_format(
@@ -131,7 +134,7 @@ def main():
         .build()
     )
 
-    env.execute("Crypto 1-min Window Stats with Change % (legacy consumer)")
+    env.execute("Crypto 1-min Window Statistics with Change %")
 
 
 if __name__ == "__main__":
