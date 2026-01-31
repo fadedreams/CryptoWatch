@@ -1,4 +1,5 @@
-# stream_analyzer.py # PyFlink 1.19.1
+# stream_analyzer.py
+# PyFlink 1.19.1
 import os
 import json
 from datetime import datetime
@@ -59,8 +60,7 @@ class TrackChange(ProcessWindowFunction):
             ValueStateDescriptor("prev_max_price", Types.FLOAT())
         )
 
-    def process(self, key: str, context: ProcessWindowFunction.Context,
-                elements, collector) -> None:
+    def process(self, key: str, context: ProcessWindowFunction.Context, elements):
         elements_list = list(elements)
 
         print(f"[WINDOW] Processing window for {key}, elements: {len(elements_list)}")
@@ -94,7 +94,28 @@ class TrackChange(ProcessWindowFunction):
         )
 
         print(f"[OUTPUT] {line}")
-        collector.collect(line + "\n")
+        yield line + "\n"
+
+        # Check if alert condition is met (±5% change)
+        if prev_max_price > 0 and abs(price_change_pct) > 5.0:
+            alert_msg = (
+                f"ALERT: {window_start} - {window_end}, "
+                f"symbol={key}, "
+                f"max_price={max_price:.8f}, "
+                f"prev_max_price={prev_max_price:.8f}, "
+                f"price_change_pct={price_change_pct:.2f}%"
+            )
+            print(f"[ALERT] {alert_msg}")
+
+            # Write alert to Alert.txt
+            try:
+                script_dir = os.path.dirname(os.path.abspath(__file__))
+                alert_file = os.path.join(script_dir, "Alert.txt")
+                with open(alert_file, "a") as f:
+                    f.write(alert_msg + "\n")
+                print(f"[ALERT] Written to {alert_file}")
+            except Exception as e:
+                print(f"[ERROR] Failed to write alert: {e}")
 
         self.prev_max_price_state.update(max_price)
 
@@ -146,12 +167,27 @@ def main():
         .window(TumblingEventTimeWindows.of(Time.seconds(15))) \
         .process(TrackChange(), output_type=Types.STRING())
 
+    output_path = "file:///home/m/prj/kf1/Ist_report.txt"
+
+    windowed.sink_to(
+        FileSink.for_row_format(
+            output_path,
+            Encoder.simple_string_encoder("UTF-8")
+        )
+        .with_output_file_config(
+            OutputFileConfig.builder()
+                .with_part_prefix("crypto-stats")
+                .with_part_suffix(".txt")
+                .build()
+        )
+        .build()
+    )
 
     # Also print to console
     windowed.print()
 
     print("Job submitted. Waiting for data...")
-    env.execute("Crypto 15-sec Window Statistics with Change %")
+    env.execute("Crypto 15-sec Window Statistics with Change % and Alerts")
 
 if __name__ == "__main__":
     main()
