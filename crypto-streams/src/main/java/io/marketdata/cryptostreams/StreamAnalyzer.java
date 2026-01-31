@@ -3,12 +3,6 @@ package io.marketdata.cryptostreams;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.streams.*;
 import org.apache.kafka.streams.kstream.*;
-import org.apache.kafka.streams.processor.api.Processor;
-import org.apache.kafka.streams.processor.api.ProcessorContext;
-import org.apache.kafka.streams.processor.api.Record;
-import org.apache.kafka.streams.state.KeyValueStore;
-import org.apache.kafka.streams.state.StoreBuilder;
-import org.apache.kafka.streams.state.Stores;
 
 import java.io.FileWriter;
 import java.io.IOException;
@@ -71,13 +65,13 @@ public class StreamAnalyzer {
         // Read from the crypto-prices topic
         KStream<String, String> pricesStream = builder.stream("crypto-prices");
 
-        // Parse JSON and extract event-time timestamp
-        KStream<String, PriceRecord> parsedStream = pricesStream
+        // Parse JSON and extract event-time timestamp using transform
+        KStream<String, PriceRecord> timestampedStream = pricesStream
             .mapValues(StreamAnalyzer::parseJson)
             .filter((key, record) -> record != null)
             .selectKey((key, record) -> record.symbol)
-            .transformValues(() -> new ValueTransformer<PriceRecord, PriceRecord>() {
-                private ProcessorContext context;
+            .transform(() -> new Transformer<String, PriceRecord, KeyValue<String, PriceRecord>>() {
+                private org.apache.kafka.streams.processor.ProcessorContext context;
 
                 @Override
                 public void init(org.apache.kafka.streams.processor.ProcessorContext context) {
@@ -85,19 +79,20 @@ public class StreamAnalyzer {
                 }
 
                 @Override
-                public PriceRecord transform(PriceRecord record) {
-                    // Set event-time timestamp
-                    context.forward(record, To.all().withTimestamp(record.timestamp));
-                    return null;
+                public KeyValue<String, PriceRecord> transform(String key, PriceRecord record) {
+                    // Forward with event-time timestamp
+                    context.forward(key, record, org.apache.kafka.streams.processor.To.all()
+                        .withTimestamp(record.timestamp));
+                    return null; // Don't forward from transform, already done above
                 }
 
                 @Override
                 public void close() {}
             })
-            .filter((key, value) -> value != null);
+            .filter((key, value) -> value != null); // Remove nulls from transform
 
-        // Alternative approach using process() for timestamp extraction
-        KStream<String, PriceRecord> timestampedStream = pricesStream
+        // Alternative simpler approach: just use the record timestamp in grouping
+        KStream<String, PriceRecord> parsedStream = pricesStream
             .mapValues(StreamAnalyzer::parseJson)
             .filter((key, record) -> record != null)
             .selectKey((key, record) -> record.symbol);
@@ -108,7 +103,7 @@ public class StreamAnalyzer {
             .grace(Duration.ofSeconds(5));
 
         // Group by symbol and aggregate statistics
-        KTable<Windowed<String>, PriceStats> windowedStats = timestampedStream
+        KTable<Windowed<String>, PriceStats> windowedStats = parsedStream
             .groupByKey(Grouped.with(Serdes.String(), new PriceRecordSerde()))
             .windowedBy(tumblingWindow)
             .aggregate(
@@ -183,6 +178,7 @@ public class StreamAnalyzer {
                 stats.maxPrice,
                 stats.count
             );
+            writer.flush();
         } catch (IOException e) {
             System.err.println("Error writing to Ist_report.txt: " + e.getMessage());
         }
@@ -209,6 +205,9 @@ public class StreamAnalyzer {
                         stats.maxPrice,
                         percentageChange
                     );
+                    writer.flush();
+                    System.out.println("ALERT: " + symbol + " changed by " + 
+                        String.format("%.2f%%", percentageChange));
                 } catch (IOException e) {
                     System.err.println("Error writing to Alert.txt: " + e.getMessage());
                 }
