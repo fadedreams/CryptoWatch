@@ -1,4 +1,16 @@
 .vim-bookmarks
+
+# Maven / Java build artifacts
+target/
+*.class
+*.jar
+*.war
+*.ear
+
+# Dependency jars you downloaded manually (if you keep them in repo – better to use Maven!)
+jars/
+lib/
+
 # Python-specific ignores
 __pycache__/
 *.py[cod]
