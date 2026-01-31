@@ -58,6 +58,10 @@ public class StreamAnalyzer {
         props.put(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.String().getClass());
         props.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 1000);
 
+        // reset offset
+        // props.put(StreamsConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        // props.put(StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG, 0);
+
         StreamsBuilder builder = new StreamsBuilder();
 
         KStream<String, String> pricesStream = builder.stream("crypto-prices");
