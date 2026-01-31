@@ -1,7 +1,8 @@
 .vim-bookmarks
 
 # Maven / Java build artifacts
-target/
+crypto-streams/target/.vim-bookmarks
+crypto-streams/target/
 *.class
 *.jar
 *.war
