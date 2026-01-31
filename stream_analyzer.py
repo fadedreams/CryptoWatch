@@ -1,4 +1,5 @@
 # stream_analyzer.py # PyFlink 1.19.1
+import os
 import json
 from datetime import datetime
 import time
@@ -105,9 +106,12 @@ def main():
     env = StreamExecutionEnvironment.get_execution_environment(config)
     env.set_parallelism(1)
 
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    jars_dir = os.path.join(script_dir, "jars")
+
     env.add_jars(
-        "file:///home/m/prj/kf1/jars/flink-connector-kafka-3.2.0-1.19.jar",
-        "file:///home/m/prj/kf1/jars/kafka-clients-3.2.3.jar"
+        f"file://{os.path.join(jars_dir, 'flink-connector-kafka-3.2.0-1.19.jar')}",
+        f"file://{os.path.join(jars_dir, 'kafka-clients-3.2.3.jar')}"
     )
 
     properties = {
