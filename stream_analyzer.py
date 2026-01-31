@@ -146,21 +146,6 @@ def main():
         .window(TumblingEventTimeWindows.of(Time.seconds(15))) \
         .process(TrackChange(), output_type=Types.STRING())
 
-    output_path = "file:///home/m/prj/kf1/Ist_report.txt"
-
-    windowed.sink_to(
-        FileSink.for_row_format(
-            output_path,
-            Encoder.simple_string_encoder("UTF-8")
-        )
-        .with_output_file_config(
-            OutputFileConfig.builder()
-                .with_part_prefix("crypto-stats")
-                .with_part_suffix(".txt")
-                .build()
-        )
-        .build()
-    )
 
     # Also print to console
     windowed.print()
