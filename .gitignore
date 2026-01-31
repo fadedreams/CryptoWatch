@@ -29,6 +29,7 @@ ENV/
 env/
 *.venv
 *.env
+venv311/
 
 # Files specified by user
 tree.txt
