@@ -1,2 +1,8 @@
-io/marketdata/cryptostreams/PriceStreamApp.class
+io/marketdata/cryptostreams/StreamAnalyzer$1.class
+io/marketdata/cryptostreams/StreamAnalyzer$PriceRecordSerde.class
+io/marketdata/cryptostreams/StreamAnalyzer$PriceStats.class
 io/marketdata/App.class
+io/marketdata/cryptostreams/StreamAnalyzer.class
+io/marketdata/cryptostreams/PriceStreamApp.class
+io/marketdata/cryptostreams/StreamAnalyzer$PriceStatsSerde.class
+io/marketdata/cryptostreams/StreamAnalyzer$PriceRecord.class
