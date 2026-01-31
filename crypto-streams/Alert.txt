@@ -1,0 +1,13 @@
+[ALERT] 2026-01-31T18:59:12.532095245Z | Symbol: BTC | Previous Max: 88246.97 | Current Max: 82779.26 | Change: -6.20%
+[ALERT] 2026-01-31T18:59:12.533097116Z | Symbol: ETH | Previous Max: 2973.14 | Current Max: 2742.67 | Change: -7.75%
+[ALERT] 2026-01-31T18:59:12.534117431Z | Symbol: SOL | Previous Max: 125.77 | Current Max: 115.55 | Change: -8.13%
+[ALERT] 2026-01-31T18:59:12.535297116Z | Symbol: BNB | Previous Max: 891.86 | Current Max: 845.42 | Change: -5.21%
+[ALERT] 2026-01-31T18:59:12.536964536Z | Symbol: XRP | Previous Max: 1.90 | Current Max: 1.75 | Change: -7.89%
+[ALERT] 2026-01-31T18:59:12.538018035Z | Symbol: ADA | Previous Max: 0.35 | Current Max: 0.33 | Change: -8.25%
+[ALERT] 2026-01-31T18:59:12.539489156Z | Symbol: DOGE | Previous Max: 0.12 | Current Max: 0.11 | Change: -7.72%
+[ALERT] 2026-01-31T18:59:12.540702177Z | Symbol: DOT | Previous Max: 1.87 | Current Max: 1.71 | Change: -8.56%
+[ALERT] 2026-01-31T18:59:12.541915107Z | Symbol: LTC | Previous Max: 69.56 | Current Max: 64.30 | Change: -7.56%
+[ALERT] 2026-01-31T18:59:13.221967322Z | Symbol: SOL | Previous Max: 115.86 | Current Max: 108.97 | Change: -5.95%
+[ALERT] 2026-01-31T18:59:15.058035966Z | Symbol: ETH | Previous Max: 2529.74 | Current Max: 2394.39 | Change: -5.35%
+[ALERT] 2026-01-31T18:59:15.058946484Z | Symbol: SOL | Previous Max: 108.45 | Current Max: 103.02 | Change: -5.01%
+[ALERT] 2026-01-31T18:59:15.060145709Z | Symbol: DOT | Previous Max: 1.57 | Current Max: 1.49 | Change: -5.10%

@@ -97,10 +97,9 @@ public class StreamAnalyzer {
             .filter((key, record) -> record != null)
             .selectKey((key, record) -> record.symbol);
 
-        // Configure 15-second tumbling windows with 5-second grace period
+        // Configure 15-second tumbling windows with 5-second grace period (FIXED)
         TimeWindows tumblingWindow = TimeWindows
-            .ofSizeWithNoGrace(Duration.ofSeconds(15))
-            .grace(Duration.ofSeconds(5));
+            .ofSizeAndGrace(Duration.ofSeconds(15), Duration.ofSeconds(5));
 
         // Group by symbol and aggregate statistics
         KTable<Windowed<String>, PriceStats> windowedStats = parsedStream
@@ -134,26 +133,29 @@ public class StreamAnalyzer {
     }
 
     // Parse JSON string to PriceRecord
+    // Parse JSON string to PriceRecord
     private static PriceRecord parseJson(String json) {
-        try {
-            // Simple JSON parsing (for production, use Jackson or Gson)
-            String symbol = extractJsonValue(json, "symbol");
-            String priceStr = extractJsonValue(json, "price_usd");
-            String timestampStr = extractJsonValue(json, "timestamp");
+      try {
+        // Simple JSON parsing (for production, use Jackson or Gson)
+        String symbol = extractJsonValue(json, "symbol");
+        String priceStr = extractJsonValue(json, "price_usd");
+        String timestampStr = extractJsonValue(json, "provider_timestamp");  // CHANGED
 
-            if (symbol == null || priceStr == null) {
-                return null;
-            }
-
-            double price = Double.parseDouble(priceStr);
-            long timestamp = timestampStr != null ? 
-                Long.parseLong(timestampStr) : System.currentTimeMillis();
-
-            return new PriceRecord(symbol, price, timestamp);
-        } catch (Exception e) {
-            System.err.println("Error parsing JSON: " + json + " - " + e.getMessage());
-            return null;
+        if (symbol == null || priceStr == null) {
+          System.err.println("Missing required fields in: " + json);
+          return null;
         }
+
+        double price = Double.parseDouble(priceStr);
+        long timestamp = timestampStr != null ? 
+          Long.parseLong(timestampStr) : System.currentTimeMillis();
+
+        System.out.println("Parsed: " + symbol + " = " + price + " at " + timestamp);
+        return new PriceRecord(symbol, price, timestamp);
+      } catch (Exception e) {
+        System.err.println("Error parsing JSON: " + json + " - " + e.getMessage());
+        return null;
+      }
     }
 
     // Simple JSON value extraction
