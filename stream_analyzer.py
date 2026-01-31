@@ -12,8 +12,6 @@ from pyflink.datastream.window import TumblingEventTimeWindows, TimeWindow
 from pyflink.datastream.functions import ProcessWindowFunction, RuntimeContext, MapFunction
 from pyflink.datastream.state import ValueStateDescriptor
 from pyflink.common.time import Time
-from pyflink.datastream.connectors.file_system import FileSink, OutputFileConfig
-from pyflink.common import Encoder
 from pyflink.common.watermark_strategy import TimestampAssigner
 
 class CryptoRecord:
@@ -54,11 +52,27 @@ class DebugMapFunction(MapFunction):
 class TrackChange(ProcessWindowFunction):
     def __init__(self):
         self.prev_max_price_state = None
+        self.report_file = None
+        self.alert_file = None
 
     def open(self, runtime_context: RuntimeContext):
         self.prev_max_price_state = runtime_context.get_state(
             ValueStateDescriptor("prev_max_price", Types.FLOAT())
         )
+
+        # Initialize file paths
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        self.report_file = os.path.join(script_dir, "Ist_report.txt")
+        self.alert_file = os.path.join(script_dir, "Alert.txt")
+
+        # Create files if they don't exist
+        for filepath in [self.report_file, self.alert_file]:
+            if not os.path.exists(filepath):
+                with open(filepath, "w") as f:
+                    f.write(f"# Started at {datetime.now()}\n")
+
+        print(f"[INIT] Report file: {self.report_file}")
+        print(f"[INIT] Alert file: {self.alert_file}")
 
     def process(self, key: str, context: ProcessWindowFunction.Context, elements):
         elements_list = list(elements)
@@ -94,7 +108,13 @@ class TrackChange(ProcessWindowFunction):
         )
 
         print(f"[OUTPUT] {line}")
-        yield line + "\n"
+
+        # Write to report file
+        try:
+            with open(self.report_file, "a") as f:
+                f.write(line + "\n")
+        except Exception as e:
+            print(f"[ERROR] Failed to write report: {e}")
 
         # Check if alert condition is met (±5% change)
         if prev_max_price > 0 and abs(price_change_pct) > 5.0:
@@ -109,15 +129,16 @@ class TrackChange(ProcessWindowFunction):
 
             # Write alert to Alert.txt
             try:
-                script_dir = os.path.dirname(os.path.abspath(__file__))
-                alert_file = os.path.join(script_dir, "Alert.txt")
-                with open(alert_file, "a") as f:
+                with open(self.alert_file, "a") as f:
                     f.write(alert_msg + "\n")
-                print(f"[ALERT] Written to {alert_file}")
+                print(f"[ALERT] Written to {self.alert_file}")
             except Exception as e:
                 print(f"[ERROR] Failed to write alert: {e}")
 
         self.prev_max_price_state.update(max_price)
+
+        # Still yield for downstream operators (like print)
+        yield line + "\n"
 
 def main():
     config = Configuration()
@@ -167,23 +188,7 @@ def main():
         .window(TumblingEventTimeWindows.of(Time.seconds(15))) \
         .process(TrackChange(), output_type=Types.STRING())
 
-    output_path = "file:///home/m/prj/kf1/Ist_report.txt"
-
-    windowed.sink_to(
-        FileSink.for_row_format(
-            output_path,
-            Encoder.simple_string_encoder("UTF-8")
-        )
-        .with_output_file_config(
-            OutputFileConfig.builder()
-                .with_part_prefix("crypto-stats")
-                .with_part_suffix(".txt")
-                .build()
-        )
-        .build()
-    )
-
-    # Also print to console
+    # Just print to console - file writing handled in ProcessWindowFunction
     windowed.print()
 
     print("Job submitted. Waiting for data...")
