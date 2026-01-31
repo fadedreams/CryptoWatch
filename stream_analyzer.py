@@ -1,13 +1,13 @@
-# stream_analyzer.py
+# stream_analyzer.py   # Fixed for PyFlink 1.19.1
 import json
 from datetime import datetime
-import time  # for fallback timestamp
+import time
 from pyflink.common import Types, WatermarkStrategy
 from pyflink.common.serialization import SimpleStringSchema
 from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.datastream.connectors.kafka import KafkaSource, KafkaOffsetsInitializer
+from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer
 from pyflink.datastream.window import TumblingEventTimeWindows, TimeWindow
-from pyflink.datastream.functions import ProcessWindowFunction, RuntimeContext
+from pyflink.datastream.functions import ProcessWindowFunction, RuntimeContext, TimestampAssigner
 from pyflink.datastream.state import ValueStateDescriptor
 from pyflink.common.time import Time
 from pyflink.datastream.connectors.file_system import FileSink, OutputFileConfig
@@ -21,7 +21,6 @@ class CryptoRecord:
 
     @staticmethod
     def from_dict(d: dict) -> 'CryptoRecord':
-        # Robust: fallback for missing timestamp
         ts = d.get('provider_timestamp')
         if ts is None:
             ts = int(time.time() * 1000)
@@ -31,6 +30,20 @@ class CryptoRecord:
             price=float(d.get('price_usd', 0.0)),
             timestamp_ms=ts
         )
+
+
+class CryptoTimestampAssigner(TimestampAssigner):
+    def extract_timestamp(self, value, record_timestamp):
+        try:
+            d = json.loads(value)
+            ts = d.get('provider_timestamp')
+            if ts is None:
+                ts = int(time.time() * 1000)
+                print(f"TS missing → fallback: {ts}")
+            return ts
+        except Exception as e:
+            print(f"TS parse error: {e}")
+            return int(time.time() * 1000)
 
 
 class TrackChange(ProcessWindowFunction):
@@ -83,43 +96,33 @@ def main():
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_parallelism(2)
 
-    # Add required JARs (adjust paths/filenames as needed)
+    # Add required JARs
     env.add_jars(
-        "file:///home/m/prj/kf1/jars/flink-connector-kafka-4.0.1-2.0.jar",
-        "file:///home/m/prj/kf1/jars/kafka-clients-3.7.0.jar"
+        "file:///home/m/prj/kf1/jars/flink-connector-kafka-3.2.0-1.19.jar",
+        "file:///home/m/prj/kf1/jars/kafka-clients-3.2.3.jar"  # adjust version if different
     )
 
-    brokers = "localhost:9092,localhost:9093"
+    properties = {
+        "bootstrap.servers": "localhost:9092,localhost:9093",
+        "group.id": "flink-crypto-analyzer-local",
+        "auto.offset.reset": "earliest"
+    }
 
-    source = KafkaSource.builder() \
-        .set_bootstrap_servers(brokers) \
-        .set_topics("crypto-prices") \
-        .set_group_id("flink-crypto-analyzer") \
-        .set_starting_offsets(KafkaOffsetsInitializer.earliest()) \
-        .set_value_only_deserializer(SimpleStringSchema()) \
-        .build()
-
-    def extract_ts(json_str):
-        try:
-            d = json.loads(json_str)
-            ts = d.get('provider_timestamp')
-            if ts is None:
-                ts = int(time.time() * 1000)
-                print(f"TS missing → fallback to now: {ts} | raw: {json_str[:150]}")
-            return ts
-        except Exception as e:
-            print(f"JSON parse failed: {e} | raw: {json_str[:150]}")
-            return int(time.time() * 1000)
-
-    stream = env.from_source(
-        source,
-        WatermarkStrategy.for_monotonous_timestamps()
-            .with_timestamp_assigner(extract_ts),
-        "Kafka Crypto Prices"
+    kafka_consumer = FlinkKafkaConsumer(
+        topics="crypto-prices",
+        deserialization_schema=SimpleStringSchema(),
+        properties=properties
     )
+
+    stream = env.add_source(kafka_consumer) \
+        .assign_timestamps_and_watermarks(
+            WatermarkStrategy
+                .for_monotonous_timestamps()
+                .with_timestamp_assigner(CryptoTimestampAssigner())
+        )
 
     parsed = stream.map(
-        lambda json_str: CryptoRecord.from_dict(json.loads(json_str)),
+        lambda value: CryptoRecord.from_dict(json.loads(value)),
         output_type=Types.PICKLED_BYTE_ARRAY()
     )
 

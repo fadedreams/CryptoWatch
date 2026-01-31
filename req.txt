@@ -2,3 +2,4 @@ numpy
 pandas
 requests
 aiokafka
+apache-flink==1.19.1
