@@ -1,5 +1,5 @@
 # news_price_join.py
-# Real Kafka version with window join
+# Real Kafka version with connect/process pattern
 
 import json
 from datetime import datetime
@@ -8,7 +8,7 @@ from pyflink.common.serialization import SimpleStringSchema
 from pyflink.common.watermark_strategy import TimestampAssigner
 from pyflink.datastream import StreamExecutionEnvironment
 from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer
-from pyflink.datastream.window import TumblingEventTimeWindows, Time
+from pyflink.datastream.functions import CoProcessFunction
 
 # ─── Models ────────────────────────────────────────────────────────────────
 
@@ -54,6 +54,53 @@ class NewsTimestampAssigner(TimestampAssigner):
     def extract_timestamp(self, value, record_timestamp):
         return value.ts_ms
 
+# ─── Join Function ─────────────────────────────────────────────────────────
+
+class PriceNewsJoinFunction(CoProcessFunction):
+    """Join price and news events - emit when both are available"""
+
+    def __init__(self):
+        self.price_buffer = {}
+        self.news_buffer = {}
+
+    def process_element1(self, price: CryptoPrice, ctx):
+        """Process price events"""
+        symbol = price.symbol
+        self.price_buffer[symbol] = price
+
+        # Check if we have matching news
+        if symbol in self.news_buffer:
+            news = self.news_buffer[symbol]
+            yield self._create_enriched(price, news)
+
+    def process_element2(self, news: CryptoNews, ctx):
+        """Process news events"""
+        symbol = news.symbol
+        self.news_buffer[symbol] = news
+
+        # Check if we have matching price
+        if symbol in self.price_buffer:
+            price = self.price_buffer[symbol]
+            yield self._create_enriched(price, news)
+
+    def _create_enriched(self, price: CryptoPrice, news: CryptoNews):
+        """Create enriched record"""
+        result = {
+            "symbol": price.symbol,
+            "price_usd": round(price.price, 2),
+            "price_ts": datetime.fromtimestamp(price.ts_ms / 1000).strftime("%H:%M:%S"),
+            "sentiment": news.sentiment,
+            "headline": news.headline,
+            "news_ts": datetime.fromtimestamp(news.ts_ms / 1000).strftime("%H:%M:%S"),
+            "time_diff_sec": round((price.ts_ms - news.ts_ms) / 1000, 1),
+            "alert": "STRONG_SENTIMENT" if abs(news.sentiment) > 0.6 else "normal"
+        }
+
+        if abs(news.sentiment) > 0.6:
+            print(f"[ALERT] {price.symbol}: sentiment={news.sentiment:.2f} @ USD {price.price:.2f}")
+
+        return json.dumps(result, indent=2)
+
 # ─── Main ──────────────────────────────────────────────────────────────────
 
 def main():
@@ -83,7 +130,7 @@ def main():
         WatermarkStrategy
             .for_bounded_out_of_orderness(Duration.of_seconds(5))
             .with_timestamp_assigner(PriceTimestampAssigner())
-    )
+    ).key_by(lambda p: p.symbol)
 
     # ── News stream ──
     news_stream = env.add_source(
@@ -95,30 +142,16 @@ def main():
         WatermarkStrategy
             .for_bounded_out_of_orderness(Duration.of_seconds(30))
             .with_timestamp_assigner(NewsTimestampAssigner())
-    )
+    ).key_by(lambda n: n.symbol)
 
-    # ── Window Join (1-minute tumbling windows for more frequent matches) ──
+    # ── Connect and join ──
     enriched = price_stream \
-        .join(news_stream) \
-        .where(lambda p: p.symbol) \
-        .equal_to(lambda n: n.symbol) \
-        .window(TumblingEventTimeWindows.of(Time.minutes(1))) \
-        .apply(
-            lambda p, n: json.dumps({
-                "symbol": p.symbol,
-                "price_usd": round(p.price, 2),
-                "price_ts": datetime.fromtimestamp(p.ts_ms / 1000).strftime("%H:%M:%S"),
-                "sentiment": n.sentiment,
-                "headline": n.headline,
-                "news_ts": datetime.fromtimestamp(n.ts_ms / 1000).strftime("%H:%M:%S"),
-                "alert": "STRONG_SENTIMENT" if abs(n.sentiment) > 0.6 else "normal"
-            }, indent=2),
-            output_type=Types.STRING()
-        )
+        .connect(news_stream) \
+        .process(PriceNewsJoinFunction(), output_type=Types.STRING())
 
     enriched.print("ENRICHED →")
 
-    env.execute("Crypto Price-News Window Join")
+    env.execute("Crypto Price-News Join")
 
 if __name__ == "__main__":
     main()
