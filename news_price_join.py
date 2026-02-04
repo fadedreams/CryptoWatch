@@ -1,16 +1,14 @@
 # news_price_join.py
-# PyFlink 1.19.x — Interval Join example: price enriched with recent news
+# PyFlink 1.19.x — Interval Join: price enriched with recent news
 
 import json
 import time
 from datetime import datetime
-from pyflink.common import Types, WatermarkStrategy, Duration
+from pyflink.common import Types, WatermarkStrategy, Duration, Time
 from pyflink.common.serialization import SimpleStringSchema
 from pyflink.datastream import StreamExecutionEnvironment
-from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer
-from pyflink.datastream.functions import ProcessJoinFunction, MapFunction, RuntimeContext
-from pyflink.datastream.window import Time
-from pyflink.common.time import Time as FlinkTime
+from pyflink.datastream.connectors.kafka import FlinkKafkaConsumer, FlinkKafkaProducer
+from pyflink.datastream.functions import CoProcessFunction
 
 # ─── Models ────────────────────────────────────────────────────────────────
 
@@ -29,8 +27,7 @@ class CryptoPrice:
         )
 
     def __repr__(self):
-        return f"Price({self.symbol}, ${self.price:.2f})"
-
+        return f"Price({self.symbol}, USD {self.price:.2f})"
 
 class CryptoNews:
     def __init__(self, symbol: str, sentiment: float, headline: str, ts_ms: int):
@@ -49,59 +46,97 @@ class CryptoNews:
         )
 
     def __repr__(self):
-        return f"News({self.symbol}, sent={self.sentiment:.2f}, '{self.headline[:30]}...')"
+        return f"News({self.symbol}, sent={self.sentiment:.2f})"
 
-
-# ─── Timestamp Assigners ───────────────────────────────────────────────────
+# ─── Timestamp Extractors ──────────────────────────────────────────────────
 
 class PriceTimestampAssigner:
-    def extract_timestamp(self, value, _record_timestamp):
+    def extract_timestamp(self, value, record_timestamp):
         try:
             d = json.loads(value)
             return d.get('provider_timestamp', int(time.time() * 1000))
         except:
             return int(time.time() * 1000)
 
-
 class NewsTimestampAssigner:
-    def extract_timestamp(self, value, _record_timestamp):
+    def extract_timestamp(self, value, record_timestamp):
         try:
             d = json.loads(value)
             return d.get('event_timestamp_ms', int(time.time() * 1000))
         except:
             return int(time.time() * 1000)
 
+# ─── Manual Interval Join with State ────────────────────────────────────────
+# PyFlink doesn't expose ProcessJoinFunction, so we implement with CoProcessFunction
 
-# ─── Join Processor ────────────────────────────────────────────────────────
+class IntervalJoinFunction(CoProcessFunction):
+    """
+    Joins price events with news events within a time window:
+    - When a price arrives, look for news in [-30 min, +5 min]
+    - Store news in state, clean up old entries
+    """
 
-class PriceNewsEnricher(ProcessJoinFunction):
-    def process_element(self, price: CryptoPrice, news: CryptoNews, ctx):
-        enriched = {
-            "symbol": price.symbol,
-            "price_usd": price.price,
-            "price_ts": datetime.fromtimestamp(price.ts_ms / 1000).strftime("%H:%M:%S"),
-            "news_sentiment": news.sentiment,
-            "news_headline": news.headline,
-            "news_ts": datetime.fromtimestamp(news.ts_ms / 1000).strftime("%H:%M:%S"),
-            "time_diff_min": round((price.ts_ms - news.ts_ms) / 60000, 1),
-            "enriched_at": int(time.time() * 1000)
-        }
+    def __init__(self, lower_bound_ms: int, upper_bound_ms: int):
+        self.lower_bound_ms = lower_bound_ms  # -30 minutes
+        self.upper_bound_ms = upper_bound_ms  # +5 minutes
+        self.news_state = None
 
-        # Optional: simple alert logic
-        if abs(news.sentiment) > 0.6 and abs(price.price - 10000) > 500:  # dummy condition
-            print(f"[ALERT] Strong sentiment + price move: {enriched['symbol']}")
+    def open(self, runtime_context):
+        from pyflink.datastream.state import MapStateDescriptor
+        # Store news events: key = timestamp, value = CryptoNews object
+        self.news_state = runtime_context.get_map_state(
+            MapStateDescriptor("news-buffer", Types.LONG(), Types.PICKLED_BYTE_ARRAY())
+        )
 
-        yield json.dumps(enriched, indent=2) + "\n"
+    def process_element1(self, price: CryptoPrice, ctx):
+        """Process price events (left stream)"""
+        price_ts = price.ts_ms
 
+        # Look for matching news in the time window
+        if self.news_state:
+            for news_ts, news in self.news_state.items():
+                time_diff = price_ts - news_ts
+
+                # Check if news is within join window
+                if self.lower_bound_ms <= time_diff <= self.upper_bound_ms:
+                    enriched = {
+                        "symbol": price.symbol,
+                        "price_usd": price.price,
+                        "price_ts": datetime.fromtimestamp(price_ts / 1000).strftime("%Y-%m-%d %H:%M:%S"),
+                        "news_sentiment": news.sentiment,
+                        "news_headline": news.headline,
+                        "news_ts": datetime.fromtimestamp(news_ts / 1000).strftime("%Y-%m-%d %H:%M:%S"),
+                        "time_diff_sec": round(time_diff / 1000, 1),
+                        "enriched_at": int(time.time() * 1000)
+                    }
+
+                    # Alert on strong sentiment
+                    if abs(news.sentiment) > 0.6:
+                        print(f"[ALERT] {price.symbol}: Strong sentiment {news.sentiment:.2f} with price USD {price.price:.2f}")
+
+                    yield json.dumps(enriched, indent=2)
+
+        # Clean up old news (older than price_ts - lower_bound)
+        cleanup_threshold = price_ts + self.lower_bound_ms - 60000  # extra 1 min buffer
+        if self.news_state:
+            keys_to_remove = [ts for ts in self.news_state.keys() if ts < cleanup_threshold]
+            for ts in keys_to_remove:
+                self.news_state.remove(ts)
+
+    def process_element2(self, news: CryptoNews, ctx):
+        """Process news events (right stream)"""
+        # Store news in state for later matching
+        if self.news_state:
+            self.news_state.put(news.ts_ms, news)
 
 # ─── Main ──────────────────────────────────────────────────────────────────
 
 def main():
     env = StreamExecutionEnvironment.get_execution_environment()
-    env.set_parallelism(1)  # keep simple for local testing
+    env.set_parallelism(1)
 
-    # Add your Kafka connector jars here (same as your original file)
-    # env.add_jars(...)
+    # Enable checkpointing for state management
+    env.enable_checkpointing(10000)  # checkpoint every 10 seconds
 
     props = {
         "bootstrap.servers": "localhost:9092,localhost:9093",
@@ -119,7 +154,7 @@ def main():
     ).map(
         lambda v: CryptoPrice.from_dict(json.loads(v)),
         output_type=Types.PICKLED_BYTE_ARRAY()
-    )
+    ).key_by(lambda p: p.symbol)
 
     # ── News stream ──
     news_stream = env.add_source(
@@ -131,20 +166,21 @@ def main():
     ).map(
         lambda v: CryptoNews.from_dict(json.loads(v)),
         output_type=Types.PICKLED_BYTE_ARRAY()
+    ).key_by(lambda n: n.symbol)
+
+    # ── Interval Join using CoProcessFunction ──
+    # Join window: look for news from 30 minutes before to 5 minutes after each price
+    enriched = price_stream.connect(news_stream).process(
+        IntervalJoinFunction(
+            lower_bound_ms=-30 * 60 * 1000,  # -30 minutes
+            upper_bound_ms=5 * 60 * 1000      # +5 minutes
+        ),
+        output_type=Types.STRING()
     )
 
-    # ── Interval Join ──
-    # For each PRICE event → look for NEWS in [-30 min, +5 min]
-    enriched = price_stream \
-        .key_by(lambda p: p.symbol) \
-        .interval_join(news_stream.key_by(lambda n: n.symbol)) \
-        .between(FlinkTime.minutes(-30), FlinkTime.minutes(5)) \
-        .process(PriceNewsEnricher(), output_type=Types.STRING())
+    enriched.print("ENRICHED →")
 
-    enriched.print("ENRICHED PRICE + NEWS →")
-
-    env.execute("Crypto Price-News Interval Join Example")
-
+    env.execute("Crypto Price-News Interval Join")
 
 if __name__ == "__main__":
     main()
