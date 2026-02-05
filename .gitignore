@@ -4,7 +4,6 @@
 crypto-streams/target/.vim-bookmarks
 crypto-streams/target/
 *.class
-*.jar
 *.war
 *.ear
 
