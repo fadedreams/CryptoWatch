@@ -9,3 +9,5 @@ wget https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/3.7.0/kafka-c
 sha1sum *.jar
 
 ```
+
+testing
